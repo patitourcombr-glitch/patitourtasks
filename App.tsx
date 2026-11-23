@@ -1,12 +1,43 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { USERS, CATEGORY_COLORS, SUPPLIER_CATEGORIES, SUPPLIER_COLORS } from './constants';
+import { USERS, CATEGORY_COLORS, SUPPLIER_CATEGORIES, SUPPLIER_COLORS, TASK_TEMPLATES } from './constants';
 import { storageService } from './services/storageService';
-import { User, Trip, Task, TaskWithTrip, Supplier, Quote, GeneralExpense, Note, StandardMessage } from './types';
+import { User, Trip, Task, TaskWithTrip, Supplier, Quote, GeneralExpense, Note, StandardMessage, TaskTemplate, TaskCategory, UserRole } from './types';
 import { Layout } from './components/Layout';
 import { NewTripModal } from './components/NewTripModal';
-import { Calendar as CalendarIcon, CheckSquare, Clock, AlertCircle, Trash2, MapPin, Users, Bus, ClipboardList, Paperclip, Lock, ArrowRight, Wallet, Plus, Copy, Edit2, FileText, CheckCircle2, TrendingUp, Filter, Mail, Phone, XCircle, RotateCcw, MessageSquare, Cloud, Database, StickyNote } from 'lucide-react';
+import { Calendar as CalendarIcon, CheckSquare, Clock, AlertCircle, Trash2, MapPin, Users, Bus, ClipboardList, Paperclip, Lock, ArrowRight, Wallet, Plus, Copy, Edit2, FileText, CheckCircle2, TrendingUp, Filter, Mail, Phone, XCircle, RotateCcw, MessageSquare, Cloud, Database, StickyNote, Search, X, ListChecks } from 'lucide-react';
 
 const generateId = () => Math.random().toString(36).substring(2, 9);
+
+const normalizeText = (text: string) =>
+  text
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+const formatTemplateSchedule = (daysBeforeTrip: number): string => {
+  if (daysBeforeTrip === 9999) return 'No dia da venda (Imediato)';
+  if (daysBeforeTrip === 9998) return '1 dia após a venda';
+  if (daysBeforeTrip === 0) return 'No dia da viagem';
+  if (daysBeforeTrip > 0) return `${daysBeforeTrip} ${daysBeforeTrip === 1 ? 'dia' : 'dias'} antes da viagem`;
+  const afterDays = Math.abs(daysBeforeTrip);
+  return `${afterDays} ${afterDays === 1 ? 'dia' : 'dias'} após a viagem`;
+};
+
+const getTemplateSortWeight = (daysBeforeTrip: number): number => {
+  if (daysBeforeTrip === 9999) return -10000;
+  if (daysBeforeTrip === 9998) return -9999;
+  return -daysBeforeTrip;
+};
+
+const ALL_TASK_CATEGORIES: TaskCategory[] = [
+  'Comercial',
+  'Logística',
+  'Operacional',
+  'Financeiro',
+  'Pedagógico',
+  'Pós-Venda',
+  'Administrativo'
+];
 
 const MONTHS = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
 
@@ -184,7 +215,7 @@ const StatCard = ({ label, value, color, onClick, isActive, icon: Icon }: { labe
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
-  const [currentView, setCurrentView] = useState<'dashboard' | 'trips' | 'suppliers' | 'quotes' | 'finance' | 'notebook' | 'messages'>('dashboard');
+  const [currentView, setCurrentView] = useState<'dashboard' | 'trips' | 'suppliers' | 'quotes' | 'finance' | 'notebook' | 'messages' | 'taskTemplates'>('dashboard');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   
@@ -195,11 +226,35 @@ export default function App() {
   const [expenses, setExpenses] = useState<GeneralExpense[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
   const [messages, setMessages] = useState<StandardMessage[]>([]);
+  const [taskTemplates, setTaskTemplates] = useState<TaskTemplate[]>([]);
+  const [taskTemplatesLoaded, setTaskTemplatesLoaded] = useState(false);
+  const [taskTemplatesError, setTaskTemplatesError] = useState<string | null>(null);
   
   const [filterType, setFilterType] = useState<'all' | 'mine'>('all');
   const [taskTimeFilter, setTaskTimeFilter] = useState<'late' | 'today' | 'week' | 'all'>('all');
   const [statusFilter, setStatusFilter] = useState<'pending' | 'completed' | 'all'>('pending');
   const [supplierCategoryFilter, setSupplierCategoryFilter] = useState<string>('Todos');
+  const [supplierSearch, setSupplierSearch] = useState<string>('');
+  const [messageSearch, setMessageSearch] = useState<string>('');
+  const [templateAssigneeFilter, setTemplateAssigneeFilter] = useState<'Todas' | UserRole>('Todas');
+  const [templateSearch, setTemplateSearch] = useState<string>('');
+
+  const [isTemplateModalOpen, setIsTemplateModalOpen] = useState(false);
+  const [editingTemplate, setEditingTemplate] = useState<TaskTemplate | null>(null);
+  const [templateForm, setTemplateForm] = useState<{
+    title: string;
+    defaultAssignee: UserRole;
+    category: TaskCategory;
+    timingMode: 'before' | 'trip_day' | 'after' | 'sale_day' | 'sale_next_day';
+    daysCount: string;
+  }>({
+    title: '',
+    defaultAssignee: 'Pati',
+    category: 'Comercial',
+    timingMode: 'before',
+    daysCount: '30',
+  });
+  const [isSavingTemplate, setIsSavingTemplate] = useState(false);
 
   const [selectedYear, setSelectedYear] = useState<number>(new Date().getFullYear());
   const [selectedMonth, setSelectedMonth] = useState<string>(''); // '' = Todos
@@ -284,20 +339,67 @@ export default function App() {
     const unsubExpenses = storageService.subscribeExpenses(setExpenses);
     const unsubNotes = storageService.subscribeNotes(setNotes);
     const unsubMessages = storageService.subscribeMessages(setMessages);
+    const unsubTaskTemplates = storageService.subscribeTaskTemplates(
+      (data) => {
+        setTaskTemplates(data);
+        setTaskTemplatesLoaded(true);
+        setTaskTemplatesError(null);
+      },
+      (err) => {
+        console.error('Erro ao subscrever taskTemplates:', err);
+        setTaskTemplatesLoaded(true);
+        setTaskTemplatesError(
+          err?.code === 'permission-denied'
+            ? 'Permissão negada no Firebase para "taskTemplates". Atualize as regras do Firestore para habilitar esta aba.'
+            : 'Não foi possível carregar os modelos de tarefas do Firebase.'
+        );
+      }
+    );
     
     return () => {
-        unsubTrips(); unsubTasks(); unsubSuppliers(); unsubQuotes(); unsubExpenses(); unsubNotes(); unsubMessages();
+        unsubTrips(); unsubTasks(); unsubSuppliers(); unsubQuotes(); unsubExpenses(); unsubNotes(); unsubMessages(); unsubTaskTemplates();
     };
   }, []);
 
   useEffect(() => {
     if (user && user.role === 'Talita') {
       setFilterType('mine');
+      if (currentView === 'taskTemplates') {
+        setCurrentView('dashboard');
+      }
     }
     if (user) {
         setNewStandaloneTask(prev => ({...prev, assignee: user.role}));
     }
-  }, [user]);
+  }, [user, currentView]);
+
+  useEffect(() => {
+    if (
+      user &&
+      user.role !== 'Talita' &&
+      taskTemplatesLoaded &&
+      !taskTemplatesError &&
+      taskTemplates.length === 0 &&
+      !localStorage.getItem('patitour_templates_seeded')
+    ) {
+      const seedDefaults = async () => {
+        try {
+          const defaults: TaskTemplate[] = TASK_TEMPLATES.map((tpl, idx) => ({
+            id: `tpl_${String(idx + 1).padStart(3, '0')}`,
+            title: tpl.title,
+            daysBeforeTrip: tpl.daysBeforeTrip,
+            defaultAssignee: tpl.defaultAssignee,
+            category: tpl.category,
+          }));
+          await storageService.saveTaskTemplatesBatch(defaults);
+          localStorage.setItem('patitour_templates_seeded', '1');
+        } catch (err) {
+          console.error('Erro ao importar modelos iniciais:', err);
+        }
+      };
+      seedDefaults();
+    }
+  }, [user, taskTemplatesLoaded, taskTemplatesError, taskTemplates.length]);
 
   const availableYears = useMemo(() => {
       const years = new Set<number>();
@@ -611,6 +713,111 @@ export default function App() {
   const handleCopyMessage = (id: string, txt: string) => { navigator.clipboard.writeText(txt).then(() => { setCopiedMessageId(id); setTimeout(() => setCopiedMessageId(null), 2000); }); };
   const copyToClipboard = (txt: string, id: string) => { navigator.clipboard.writeText(txt).then(() => { setCopiedPixId(id); setTimeout(() => setCopiedPixId(null), 2000); }); };
 
+  const openTemplateForm = (tpl?: TaskTemplate) => {
+    if (tpl) {
+      let timingMode: 'before' | 'trip_day' | 'after' | 'sale_day' | 'sale_next_day' = 'before';
+      let daysCount = '30';
+      if (tpl.daysBeforeTrip === 9999) {
+        timingMode = 'sale_day';
+        daysCount = '0';
+      } else if (tpl.daysBeforeTrip === 9998) {
+        timingMode = 'sale_next_day';
+        daysCount = '1';
+      } else if (tpl.daysBeforeTrip === 0) {
+        timingMode = 'trip_day';
+        daysCount = '0';
+      } else if (tpl.daysBeforeTrip > 0) {
+        timingMode = 'before';
+        daysCount = String(tpl.daysBeforeTrip);
+      } else {
+        timingMode = 'after';
+        daysCount = String(Math.abs(tpl.daysBeforeTrip));
+      }
+      setEditingTemplate(tpl);
+      setTemplateForm({
+        title: tpl.title,
+        defaultAssignee: tpl.defaultAssignee,
+        category: tpl.category,
+        timingMode,
+        daysCount,
+      });
+    } else {
+      setEditingTemplate(null);
+      setTemplateForm({
+        title: '',
+        defaultAssignee: templateAssigneeFilter !== 'Todas' ? templateAssigneeFilter : 'Pati',
+        category: 'Comercial',
+        timingMode: 'before',
+        daysCount: '30',
+      });
+    }
+    setIsTemplateModalOpen(true);
+  };
+
+  const handleSaveTemplate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!templateForm.title.trim()) return;
+
+    let daysBeforeTrip = 0;
+    if (templateForm.timingMode === 'sale_day') daysBeforeTrip = 9999;
+    else if (templateForm.timingMode === 'sale_next_day') daysBeforeTrip = 9998;
+    else if (templateForm.timingMode === 'trip_day') daysBeforeTrip = 0;
+    else if (templateForm.timingMode === 'before') daysBeforeTrip = Math.max(1, parseInt(templateForm.daysCount, 10) || 1);
+    else if (templateForm.timingMode === 'after') daysBeforeTrip = -Math.max(1, parseInt(templateForm.daysCount, 10) || 1);
+
+    setIsSavingTemplate(true);
+    try {
+      const payload: TaskTemplate = {
+        id: editingTemplate?.id || `tpl_${generateId()}`,
+        title: templateForm.title.trim(),
+        defaultAssignee: templateForm.defaultAssignee,
+        category: templateForm.category,
+        daysBeforeTrip,
+      };
+      await storageService.saveTaskTemplate(payload);
+      localStorage.setItem('patitour_templates_seeded', '1');
+      setIsTemplateModalOpen(false);
+      setEditingTemplate(null);
+    } catch (err) {
+      console.error('Erro ao salvar tarefa padrão:', err);
+      alert('Erro ao salvar tarefa padrão. Verifique se as regras do Firebase já foram atualizadas.');
+    } finally {
+      setIsSavingTemplate(false);
+    }
+  };
+
+  const handleDeleteTemplate = async (e: React.MouseEvent, id?: string) => {
+    e.stopPropagation();
+    e.preventDefault();
+    if (!id) return;
+    if (confirm('Deseja excluir esta tarefa padrão? Ela deixará de ser criada nas próximas vendas.')) {
+      try {
+        await storageService.deleteTaskTemplate(id);
+      } catch (err) {
+        console.error('Erro ao excluir tarefa padrão:', err);
+        alert('Erro ao excluir tarefa padrão.');
+      }
+    }
+  };
+
+  const handleRestoreDefaultTemplates = async () => {
+    if (!confirm('Deseja importar a lista inicial de tarefas padrão para o banco de dados?')) return;
+    try {
+      const defaults: TaskTemplate[] = TASK_TEMPLATES.map((tpl, idx) => ({
+        id: `tpl_${String(idx + 1).padStart(3, '0')}`,
+        title: tpl.title,
+        daysBeforeTrip: tpl.daysBeforeTrip,
+        defaultAssignee: tpl.defaultAssignee,
+        category: tpl.category,
+      }));
+      await storageService.saveTaskTemplatesBatch(defaults);
+      localStorage.setItem('patitour_templates_seeded', '1');
+    } catch (err) {
+      console.error('Erro ao importar modelos:', err);
+      alert('Erro ao importar tarefas padrão. Verifique as regras do Firebase.');
+    }
+  };
+
   // --- FILTRAGEM & RENDERIZAÇÃO ---
   const augmentedTasks: TaskWithTrip[] = useMemo(() => tasks.map(t => {
       const trip = t.tripId === 'general' ? null : trips.find(tr => tr.id === t.tripId);
@@ -651,6 +858,13 @@ export default function App() {
   const renderTask = (task: TaskWithTrip, compact = false) => {
       const today = new Date().toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' }).split('/').reverse().join('-');
       const isLate = !task.isCompleted && task.dueDate < today;
+      const assigneeName = task.assignee === ('Socia' as any) ? 'Giceli' : task.assignee;
+      const assigneeBadgeColor =
+        assigneeName === 'Pati'
+          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+          : assigneeName === 'Giceli'
+          ? 'bg-sky-50 text-sky-700 border-sky-200'
+          : 'bg-purple-50 text-purple-700 border-purple-200';
       return (
         <div key={task.id} onClick={() => setViewingTask(task)} className={`group p-3 hover:bg-slate-50 transition-colors flex items-start gap-3 cursor-pointer ${task.isCompleted ? 'bg-slate-50/50' : 'bg-white'} ${compact ? 'border-b border-slate-100' : 'border-b border-slate-100'}`}>
           <div onClick={(e) => { e.stopPropagation(); handleToggleTask(task.id); }} className={`mt-1 flex-shrink-0 w-5 h-5 rounded border flex items-center justify-center hover:scale-110 transition-transform ${task.isCompleted ? 'bg-green-500 border-green-500 text-white' : 'border-slate-300 bg-white'}`}>
@@ -659,6 +873,7 @@ export default function App() {
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2 mb-1 flex-wrap">
               <span className={`text-[10px] px-2 py-0.5 rounded-full font-medium border ${CATEGORY_COLORS[task.category] || 'bg-gray-100 text-gray-800'}`}>{task.category}</span>
+              <span className={`text-[10px] px-2 py-0.5 rounded-full font-semibold border ${assigneeBadgeColor}`}>{assigneeName}</span>
               {isLate && <span className="text-[10px] px-2 py-0.5 rounded-full bg-red-100 text-red-700 font-bold flex items-center gap-1"><AlertCircle size={10} /> Atrasado</span>}
             </div>
             <h4 className={`text-sm font-medium ${task.isCompleted ? 'text-slate-400 line-through' : 'text-slate-900'}`}>{task.title}</h4>
@@ -890,8 +1105,30 @@ export default function App() {
                </div>
             </div>
 
+            {/* Search Input */}
+            <div className="relative">
+                <Search size={18} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                    type="text"
+                    value={supplierSearch}
+                    onChange={(e) => setSupplierSearch(e.target.value)}
+                    placeholder="Buscar fornecedor por nome, cidade, categoria, telefone, e-mail ou PIX..."
+                    className="w-full pl-10 pr-10 py-2.5 bg-white border border-slate-200 rounded-xl text-sm text-slate-700 placeholder-slate-400 shadow-sm focus:ring-2 focus:ring-brand-500 focus:border-transparent outline-none"
+                />
+                {supplierSearch && (
+                    <button
+                        type="button"
+                        onClick={() => setSupplierSearch('')}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-1"
+                        title="Limpar busca"
+                    >
+                        <X size={16} />
+                    </button>
+                )}
+            </div>
+
             {/* Filter Tabs */}
-            <div className="flex overflow-x-auto gap-2 pb-2 scrollbar-hide">
+            <div className="flex flex-wrap gap-2 pb-1">
                 <button onClick={() => setSupplierCategoryFilter('Todos')} className={`px-4 py-2 rounded-full text-sm font-medium whitespace-nowrap transition-colors ${supplierCategoryFilter === 'Todos' ? 'bg-brand-600 text-white shadow-md' : 'bg-white text-slate-600 hover:bg-slate-50 border border-slate-200'}`}>Todos</button>
                 {SUPPLIER_CATEGORIES.map(cat => (
                     <button key={cat} onClick={() => setSupplierCategoryFilter(cat)} className={`px-4 py-2 rounded-full text-sm font-medium whitespace-nowrap transition-colors ${supplierCategoryFilter === cat ? 'bg-brand-600 text-white shadow-md' : 'bg-white text-slate-600 hover:bg-slate-50 border border-slate-200'}`}>{cat}</button>
@@ -899,8 +1136,24 @@ export default function App() {
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {suppliers.filter(s => supplierCategoryFilter === 'Todos' || s.category === supplierCategoryFilter).length === 0 ? <p className="text-slate-400 col-span-3 text-center py-10">Nenhum fornecedor encontrado.</p> : 
-                suppliers.filter(s => supplierCategoryFilter === 'Todos' || s.category === supplierCategoryFilter).map(s => (
+                {(() => {
+                    const filteredSuppliers = suppliers.filter(s => {
+                        const matchesCategory = supplierCategoryFilter === 'Todos' || s.category === supplierCategoryFilter;
+                        if (!matchesCategory) return false;
+                        if (!supplierSearch.trim()) return true;
+                        const term = normalizeText(supplierSearch.trim());
+                        return (
+                            normalizeText(s.name || '').includes(term) ||
+                            normalizeText(s.city || '').includes(term) ||
+                            normalizeText(s.category || '').includes(term) ||
+                            normalizeText(s.email || '').includes(term) ||
+                            normalizeText(s.phone || '').includes(term) ||
+                            normalizeText(s.contact || '').includes(term) ||
+                            normalizeText(s.pixKey || '').includes(term)
+                        );
+                    });
+                    return filteredSuppliers.length === 0 ? <p className="text-slate-400 col-span-3 text-center py-10">Nenhum fornecedor encontrado.</p> :
+                    filteredSuppliers.map(s => (
                     <div key={s.id} className="bg-white p-5 rounded-xl shadow-sm border border-slate-200 group relative hover:shadow-md transition-shadow">
                         <div className="absolute top-4 right-4 opacity-0 group-hover:opacity-100 transition-opacity flex gap-1">
                              <button onClick={() => openSupplierForm(s)} className="p-1.5 text-slate-400 hover:text-blue-600"><Edit2 size={16} /></button>
@@ -926,7 +1179,8 @@ export default function App() {
                             )}
                         </div>
                     </div>
-                ))}
+                ));
+                })()}
             </div>
         </div>
       )}
@@ -1009,8 +1263,45 @@ export default function App() {
                <button onClick={() => { setNewMessage({}); setIsMessageFormOpen(true); }} className="bg-brand-600 hover:bg-brand-700 text-white px-4 py-2 rounded-lg flex items-center gap-2 font-medium shadow-sm"><Plus size={20} /> Nova Mensagem</button>
             </div>
 
+            {/* Search Input */}
+            <div className="relative">
+                <Search size={18} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                    type="text"
+                    value={messageSearch}
+                    onChange={(e) => setMessageSearch(e.target.value)}
+                    placeholder="Buscar por palavra no título ou no texto da mensagem..."
+                    className="w-full pl-10 pr-10 py-2.5 bg-white border border-slate-200 rounded-xl text-sm text-slate-700 placeholder-slate-400 shadow-sm focus:ring-2 focus:ring-brand-500 focus:border-transparent outline-none"
+                />
+                {messageSearch && (
+                    <button
+                        type="button"
+                        onClick={() => setMessageSearch('')}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-1"
+                        title="Limpar busca"
+                    >
+                        <X size={16} />
+                    </button>
+                )}
+            </div>
+
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {messages.length === 0 ? <p className="text-slate-400 col-span-2 text-center py-10">Nenhum script salvo.</p> : messages.map(msg => (
+                {(() => {
+                    const filteredMessages = messages.filter(msg => {
+                        if (!messageSearch.trim()) return true;
+                        const term = normalizeText(messageSearch.trim());
+                        return (
+                            normalizeText(msg.title || '').includes(term) ||
+                            normalizeText(msg.content || '').includes(term)
+                        );
+                    });
+                    if (messages.length === 0) {
+                        return <p className="text-slate-400 col-span-2 text-center py-10">Nenhum script salvo.</p>;
+                    }
+                    if (filteredMessages.length === 0) {
+                        return <p className="text-slate-400 col-span-2 text-center py-10">Nenhuma mensagem encontrada para "{messageSearch}".</p>;
+                    }
+                    return filteredMessages.map(msg => (
                     <div key={msg.id} className="bg-white p-5 rounded-xl shadow-sm border border-slate-200 flex flex-col h-full">
                         <div className="flex justify-between items-start mb-3">
                             <h3 className="font-bold text-lg text-slate-800 flex items-center gap-2"><MessageSquare size={18} className="text-brand-500" />{msg.title}</h3>
@@ -1026,7 +1317,178 @@ export default function App() {
                             {copiedMessageId === msg.id ? <><CheckCircle2 size={16} /> Copiado!</> : <><Copy size={16} /> Copiar Texto</>}
                         </button>
                     </div>
-                ))}
+                ));
+                })()}
+            </div>
+          </div>
+      )}
+
+      {currentView === 'taskTemplates' && isAdmin && (
+          <div className="space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-2xl font-bold text-slate-800 flex items-center gap-2">
+                  <ListChecks size={24} className="text-brand-600" />
+                  Tarefas Padrão (Novas Viagens)
+                </h2>
+                <p className="text-sm text-slate-500 mt-1">
+                  Cadastre, edite ou remova as tarefas criadas automaticamente para Pati, Giceli e Talita em cada <strong>Nova Venda</strong>.
+                </p>
+              </div>
+              <div className="flex gap-2">
+                {taskTemplates.length === 0 && !taskTemplatesError && (
+                  <button
+                    onClick={handleRestoreDefaultTemplates}
+                    className="bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 px-3 py-2 rounded-lg flex items-center gap-2 text-sm font-medium shadow-sm"
+                  >
+                    <RotateCcw size={16} /> Importar Padrões
+                  </button>
+                )}
+                <button
+                  onClick={() => openTemplateForm()}
+                  className="bg-brand-600 hover:bg-brand-700 text-white px-4 py-2 rounded-lg flex items-center gap-2 font-medium shadow-sm whitespace-nowrap"
+                >
+                  <Plus size={20} /> Nova Tarefa Padrão
+                </button>
+              </div>
+            </div>
+
+            {taskTemplatesError && (
+              <div className="bg-red-50 border border-red-200 text-red-800 p-4 rounded-xl flex items-start gap-3 text-sm">
+                <AlertCircle size={20} className="text-red-600 flex-shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-bold">Atenção às regras do Firebase</p>
+                  <p className="mt-1">{taskTemplatesError}</p>
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
+              <div className="relative flex-1">
+                <Search size={18} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={templateSearch}
+                  onChange={(e) => setTemplateSearch(e.target.value)}
+                  placeholder="Buscar tarefa padrão por título ou categoria..."
+                  className="w-full pl-10 pr-10 py-2.5 bg-white border border-slate-200 rounded-xl text-sm text-slate-700 placeholder-slate-400 shadow-sm focus:ring-2 focus:ring-brand-500 focus:border-transparent outline-none"
+                />
+                {templateSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setTemplateSearch('')}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-1"
+                    title="Limpar busca"
+                  >
+                    <X size={16} />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {(['Todas', 'Pati', 'Giceli', 'Talita'] as const).map(role => {
+                  const count = role === 'Todas'
+                    ? taskTemplates.length
+                    : taskTemplates.filter(t => t.defaultAssignee === role).length;
+                  return (
+                    <button
+                      key={role}
+                      onClick={() => setTemplateAssigneeFilter(role)}
+                      className={`px-4 py-2 rounded-full text-sm font-medium transition-colors flex items-center gap-1.5 ${
+                        templateAssigneeFilter === role
+                          ? 'bg-brand-600 text-white shadow-sm'
+                          : 'bg-white text-slate-600 hover:bg-slate-50 border border-slate-200'
+                      }`}
+                    >
+                      <span>{role}</span>
+                      <span className={`text-xs px-1.5 py-0.5 rounded-full ${
+                        templateAssigneeFilter === role ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'
+                      }`}>
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+              {(() => {
+                const filteredTemplates = [...taskTemplates]
+                  .filter(tpl => {
+                    if (templateAssigneeFilter !== 'Todas' && tpl.defaultAssignee !== templateAssigneeFilter) return false;
+                    if (!templateSearch.trim()) return true;
+                    const term = normalizeText(templateSearch.trim());
+                    return (
+                      normalizeText(tpl.title || '').includes(term) ||
+                      normalizeText(tpl.category || '').includes(term) ||
+                      normalizeText(tpl.defaultAssignee || '').includes(term)
+                    );
+                  })
+                  .sort((a, b) => getTemplateSortWeight(a.daysBeforeTrip) - getTemplateSortWeight(b.daysBeforeTrip));
+
+                if (taskTemplates.length === 0) {
+                  return (
+                    <div className="p-12 text-center text-slate-400">
+                      <ListChecks size={40} className="mx-auto mb-3 opacity-30" />
+                      <p className="font-medium text-slate-600">Nenhuma tarefa padrão cadastrada no banco ainda.</p>
+                      <p className="text-xs mt-1">Clique em "Nova Tarefa Padrão" ou em "Importar Padrões".</p>
+                    </div>
+                  );
+                }
+
+                if (filteredTemplates.length === 0) {
+                  return <p className="p-10 text-center text-slate-400">Nenhuma tarefa padrão encontrada para os filtros aplicados.</p>;
+                }
+
+                return (
+                  <div className="divide-y divide-slate-100">
+                    {filteredTemplates.map(tpl => {
+                      const assigneeBadgeColor =
+                        tpl.defaultAssignee === 'Pati'
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : tpl.defaultAssignee === 'Giceli'
+                          ? 'bg-sky-50 text-sky-700 border-sky-200'
+                          : 'bg-purple-50 text-purple-700 border-purple-200';
+                      return (
+                        <div key={tpl.id || tpl.title} className="p-4 hover:bg-slate-50 transition-colors flex items-center justify-between gap-4">
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center gap-2 mb-1.5 flex-wrap">
+                              <span className={`text-[10px] px-2 py-0.5 rounded-full font-medium border ${CATEGORY_COLORS[tpl.category] || 'bg-gray-100 text-gray-800'}`}>
+                                {tpl.category}
+                              </span>
+                              <span className={`text-[10px] px-2 py-0.5 rounded-full font-semibold border ${assigneeBadgeColor}`}>
+                                {tpl.defaultAssignee}
+                              </span>
+                              <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200 font-medium flex items-center gap-1">
+                                <Clock size={11} className="text-slate-500" />
+                                {formatTemplateSchedule(tpl.daysBeforeTrip)}
+                              </span>
+                            </div>
+                            <h4 className="text-sm font-semibold text-slate-800">{tpl.title}</h4>
+                          </div>
+                          <div className="flex items-center gap-1 flex-shrink-0">
+                            <button
+                              onClick={() => openTemplateForm(tpl)}
+                              className="p-2 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
+                              title="Editar tarefa padrão"
+                            >
+                              <Edit2 size={16} />
+                            </button>
+                            <button
+                              onClick={(e) => handleDeleteTemplate(e, tpl.id)}
+                              className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                              title="Excluir tarefa padrão"
+                            >
+                              <Trash2 size={16} />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
             </div>
           </div>
       )}
@@ -1170,7 +1632,14 @@ export default function App() {
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
             <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg overflow-hidden flex flex-col max-h-[90vh]">
                 <div className="p-5 border-b border-slate-100 bg-slate-50 flex justify-between items-start">
-                    <div><span className={`text-[10px] px-2 py-0.5 rounded-full font-medium border ${CATEGORY_COLORS[viewingTask.category] || 'bg-gray-100 text-gray-800'}`}>{viewingTask.category}</span><h3 className="text-xl font-bold text-slate-900 mt-2 leading-tight">{viewingTask.title}</h3></div><button onClick={() => setViewingTask(null)} className="text-slate-400 hover:text-slate-600 p-1"><XCircle size={24} /></button>
+                    <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                            <span className={`text-[10px] px-2 py-0.5 rounded-full font-medium border ${CATEGORY_COLORS[viewingTask.category] || 'bg-gray-100 text-gray-800'}`}>{viewingTask.category}</span>
+                            <span className={`text-[10px] px-2 py-0.5 rounded-full font-semibold border ${(viewingTask.assignee === ('Socia' as any) ? 'Giceli' : viewingTask.assignee) === 'Pati' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : (viewingTask.assignee === ('Socia' as any) ? 'Giceli' : viewingTask.assignee) === 'Giceli' ? 'bg-sky-50 text-sky-700 border-sky-200' : 'bg-purple-50 text-purple-700 border-purple-200'}`}>{viewingTask.assignee === ('Socia' as any) ? 'Giceli' : viewingTask.assignee}</span>
+                        </div>
+                        <h3 className="text-xl font-bold text-slate-900 mt-2 leading-tight">{viewingTask.title}</h3>
+                    </div>
+                    <button onClick={() => setViewingTask(null)} className="text-slate-400 hover:text-slate-600 p-1"><XCircle size={24} /></button>
                 </div>
                 <div className="p-6 overflow-y-auto space-y-6">
                     <div className="grid grid-cols-2 gap-4">
@@ -1331,11 +1800,108 @@ export default function App() {
         </div>
       )}
 
+      {/* TASK TEMPLATE MODAL */}
+      {isTemplateModalOpen && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
+          <div className="bg-white rounded-xl shadow-xl w-full max-w-md p-6">
+            <div className="flex justify-between items-center mb-4">
+              <h3 className="font-bold text-lg text-slate-800">
+                {editingTemplate ? 'Editar Tarefa Padrão' : 'Nova Tarefa Padrão'}
+              </h3>
+              <button onClick={() => setIsTemplateModalOpen(false)}>
+                <XCircle className="text-slate-400 hover:text-slate-600" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveTemplate} className="space-y-4">
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">Título da Tarefa</label>
+                <input
+                  required
+                  type="text"
+                  value={templateForm.title}
+                  onChange={e => setTemplateForm({ ...templateForm, title: e.target.value })}
+                  placeholder="Ex: Solicitar lista professores"
+                  className="w-full border border-slate-300 p-2.5 rounded-lg focus:ring-2 focus:ring-brand-500 outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">Profissional</label>
+                  <select
+                    className="w-full border border-slate-300 p-2.5 rounded-lg bg-white focus:ring-2 focus:ring-brand-500 outline-none"
+                    value={templateForm.defaultAssignee}
+                    onChange={e => setTemplateForm({ ...templateForm, defaultAssignee: e.target.value as UserRole })}
+                  >
+                    <option value="Pati">Pati</option>
+                    <option value="Giceli">Giceli</option>
+                    <option value="Talita">Talita</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">Categoria</label>
+                  <select
+                    className="w-full border border-slate-300 p-2.5 rounded-lg bg-white focus:ring-2 focus:ring-brand-500 outline-none"
+                    value={templateForm.category}
+                    onChange={e => setTemplateForm({ ...templateForm, category: e.target.value as TaskCategory })}
+                  >
+                    {ALL_TASK_CATEGORIES.map(cat => (
+                      <option key={cat} value={cat}>{cat}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">Prazo de Realização</label>
+                <select
+                  className="w-full border border-slate-300 p-2.5 rounded-lg bg-white focus:ring-2 focus:ring-brand-500 outline-none"
+                  value={templateForm.timingMode}
+                  onChange={e => setTemplateForm({ ...templateForm, timingMode: e.target.value as any })}
+                >
+                  <option value="before">Dias ANTES da viagem</option>
+                  <option value="trip_day">No DIA da viagem</option>
+                  <option value="after">Dias APÓS a viagem</option>
+                  <option value="sale_day">No dia da venda (Imediato)</option>
+                  <option value="sale_next_day">1 dia após a venda</option>
+                </select>
+              </div>
+
+              {(templateForm.timingMode === 'before' || templateForm.timingMode === 'after') && (
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">
+                    {templateForm.timingMode === 'before' ? 'Quantos dias antes da viagem?' : 'Quantos dias após a viagem?'}
+                  </label>
+                  <input
+                    required
+                    type="number"
+                    min="1"
+                    value={templateForm.daysCount}
+                    onChange={e => setTemplateForm({ ...templateForm, daysCount: e.target.value })}
+                    className="w-full border border-slate-300 p-2.5 rounded-lg focus:ring-2 focus:ring-brand-500 outline-none"
+                  />
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={isSavingTemplate}
+                className="w-full bg-brand-600 hover:bg-brand-700 disabled:opacity-50 text-white p-3 rounded-lg font-bold transition-colors"
+              >
+                {isSavingTemplate ? 'Salvando...' : editingTemplate ? 'Salvar Alterações' : 'Cadastrar Tarefa Padrão'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
       <NewTripModal 
         isOpen={isModalOpen} 
         onClose={() => setIsModalOpen(false)} 
         onSave={handleSaveTrip}
-        suppliers={suppliers} 
+        suppliers={suppliers}
+        taskTemplates={taskTemplates.length > 0 ? taskTemplates : TASK_TEMPLATES}
       />
       
     </Layout>

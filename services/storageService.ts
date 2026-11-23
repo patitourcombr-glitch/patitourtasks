@@ -1,6 +1,6 @@
 import { initializeApp } from "firebase/app";
 import { getFirestore, collection, doc, setDoc, deleteDoc, onSnapshot, writeBatch, updateDoc } from "firebase/firestore";
-import { Trip, Task, Supplier, Quote, GeneralExpense, Note, StandardMessage } from '../types';
+import { Trip, Task, Supplier, Quote, GeneralExpense, Note, StandardMessage, TaskTemplate } from '../types';
 
 // Configuração do Firebase
 const firebaseConfig = {
@@ -30,12 +30,13 @@ const cleanPayload = (data: any) => {
 // Helper genérico para criar métodos de coleção
 const createCollectionHelper = <T>(collectionName: string) => {
   return {
-    subscribe: (callback: (data: T[]) => void) => {
+    subscribe: (callback: (data: T[]) => void, onError?: (error: any) => void) => {
       const unsubscribe = onSnapshot(collection(db, collectionName), (snapshot) => {
         const items = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as T));
         callback(items);
       }, (error) => {
           console.error(`Erro ao subscrever ${collectionName}:`, error);
+          if (onError) onError(error);
       });
       return unsubscribe;
     },
@@ -81,6 +82,7 @@ const quotesCollection = createCollectionHelper<Quote>('quotes');
 const expensesCollection = createCollectionHelper<GeneralExpense>('expenses');
 const notesCollection = createCollectionHelper<Note>('notes');
 const messagesCollection = createCollectionHelper<StandardMessage>('messages');
+const taskTemplatesCollection = createCollectionHelper<TaskTemplate>('taskTemplates');
 
 export const storageService = {
   // --- TRIPS ---
@@ -131,6 +133,12 @@ export const storageService = {
   subscribeMessages: messagesCollection.subscribe,
   saveStandardMessage: messagesCollection.save,
   deleteStandardMessage: messagesCollection.delete,
+
+  // --- TASK TEMPLATES ---
+  subscribeTaskTemplates: taskTemplatesCollection.subscribe,
+  saveTaskTemplate: taskTemplatesCollection.save,
+  saveTaskTemplatesBatch: taskTemplatesCollection.saveBatch,
+  deleteTaskTemplate: taskTemplatesCollection.delete,
 
   getSuppliersOnce: async (): Promise<Supplier[]> => { return []; }
 };

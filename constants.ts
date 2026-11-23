@@ -14,6 +14,7 @@ export const SUPPLIER_CATEGORIES = [
   'Monitoria local',
   'Local visitado',
   'Seguro viagem',
+  'Bombeiros',
   'Outros'
 ];
 
@@ -25,6 +26,7 @@ export const SUPPLIER_COLORS: Record<string, string> = {
   'Monitoria local': 'bg-sky-100 text-sky-800 border-sky-200',
   'Local visitado': 'bg-rose-100 text-rose-800 border-rose-200',
   'Seguro viagem': 'bg-fuchsia-100 text-fuchsia-800 border-fuchsia-200',
+  'Bombeiros': 'bg-red-100 text-red-800 border-red-200',
   'Outros': 'bg-yellow-100 text-yellow-800 border-yellow-200'
 };
 

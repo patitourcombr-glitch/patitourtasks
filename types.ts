@@ -88,6 +88,7 @@ export interface StandardMessage {
 export type TaskCategory = 'Financeiro' | 'Logística' | 'Pedagógico' | 'Comercial' | 'Pós-Venda' | 'Operacional' | 'Administrativo';
 
 export interface TaskTemplate {
+  id?: string;
   title: string;
   daysBeforeTrip: number; // 9999 = Day of Sale (Today), 9998 = 1 Day after Sale
   defaultAssignee: UserRole;

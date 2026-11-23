@@ -1,5 +1,5 @@
 import React from 'react';
-import { LogOut, Map, ListTodo, PlusCircle, Bus, ClipboardList, Paperclip, Users, StickyNote, Wallet, FileText, MessageSquare } from 'lucide-react';
+import { LogOut, Map, ListTodo, PlusCircle, Bus, ClipboardList, Paperclip, Users, StickyNote, Wallet, FileText, MessageSquare, ListChecks } from 'lucide-react';
 import { User } from '../types';
 
 interface LayoutProps {
@@ -81,6 +81,7 @@ export const Layout: React.FC<LayoutProps> = ({
                 <NavButton view="suppliers" icon={Users} label="Fornecedores" />
                 <NavButton view="notebook" icon={StickyNote} label="Caderno" />
                 <NavButton view="messages" icon={MessageSquare} label="Msgs Padrão" />
+                <NavButton view="taskTemplates" icon={ListChecks} label="Tarefas Padrão" />
                 
                 <div className="pt-4 mt-4 border-t border-slate-100">
                     <button 
@@ -144,6 +145,7 @@ export const Layout: React.FC<LayoutProps> = ({
 
               <MobileNavButton view="suppliers" icon={Users} label="Fornec." />
               <MobileNavButton view="notebook" icon={StickyNote} label="Notas" />
+              <MobileNavButton view="taskTemplates" icon={ListChecks} label="Padrões" />
             </>
           )}
       </div>

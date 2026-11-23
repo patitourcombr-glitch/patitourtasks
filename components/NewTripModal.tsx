@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, Calendar, MapPin, GraduationCap, Users, CheckCircle2, ArrowRight, Wallet, Plus, Trash2 } from 'lucide-react';
 import { TASK_TEMPLATES } from '../constants';
-import { Trip, Task, Supplier, TripSupplier } from '../types';
+import { Trip, Task, Supplier, TripSupplier, TaskTemplate } from '../types';
 
 const generateIdModal = () => Math.random().toString(36).substring(2, 9);
 
@@ -10,6 +10,7 @@ interface NewTripModalProps {
   onClose: () => void;
   onSave: (trip: Trip, tasks: Task[]) => void;
   suppliers: Supplier[];
+  taskTemplates?: TaskTemplate[];
 }
 
 interface GeneratedTask extends Partial<Task> {
@@ -17,7 +18,7 @@ interface GeneratedTask extends Partial<Task> {
   daysOffset: number;
 }
 
-export const NewTripModal: React.FC<NewTripModalProps> = ({ isOpen, onClose, onSave, suppliers }) => {
+export const NewTripModal: React.FC<NewTripModalProps> = ({ isOpen, onClose, onSave, suppliers, taskTemplates }) => {
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [formData, setFormData] = useState({
     schoolName: '',
@@ -154,7 +155,8 @@ export const NewTripModal: React.FC<NewTripModalProps> = ({ isOpen, onClose, onS
         }
     }
 
-    const tasks: GeneratedTask[] = TASK_TEMPLATES.map(template => ({
+    const activeTemplates = taskTemplates && taskTemplates.length > 0 ? taskTemplates : TASK_TEMPLATES;
+    const tasks: GeneratedTask[] = activeTemplates.map(template => ({
       id: generateIdModal(),
       title: template.title,
       description: '', // CORREÇÃO: Garante string vazia em vez de undefined
